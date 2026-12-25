@@ -1,13 +1,13 @@
 The Forge
 Build: 2026-12-25
-Pass: 668
-Stamp: 9t00
+Pass: 669
+Stamp: 9t01
 Copyright (c) 2026 Yannie D. Forest. All rights reserved.
 NO LICENCE IS GRANTED.
 
 Fingerprints (SHA-256). A copy whose fingerprint differs is not the owner's release (LICENCE.txt):
-  fb501a9c2854084e9b3df6d0f69886974a4edac644524b39a57bcea3ffcb6a99  the_forge.html (24566449 bytes)
+  d421fe074206c8f324256695f286ac110c23c6bd5b63b593a1ce4e719af26f5b  the_forge.html (24602559 bytes)
   1b8a0d59acde6dc22c2cad7a3336f990b55829f5fd978d091e86aaaba209aa0e  the_forge_parts/forge-bi-cd.txt (25695496 bytes)
   be74cd3defdc46dcdf3954ee5e3f5489c5f0adc3e2a0902f0b2f3069759300b9  the_forge_parts/forge-bi-ingenium.txt (23340616 bytes)
   0ffaaabfac210d78288db0c06f23703cf22ec300eabdf04e4cc2277034015ee2  the_forge_parts/forge-bi-inkwell.txt (1961828 bytes)
-  cbdf7fc8d21e19d5417bfdebf2eeb04eff7020f7fe81ba604618fcb850559fb3  the_forge_parts/forge-bi-self.txt (16264516 bytes)
+  93e21bf6194b5375c8da07b8a3d35ad2b823e37631e4763802c66976a6129727  the_forge_parts/forge-bi-self.txt (16275768 bytes)
