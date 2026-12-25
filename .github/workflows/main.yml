@@ -160,6 +160,44 @@ jobs:
           echo "RESULT: every Quit was clean, and the fourth start opened the app's own window"
           rm -f "$LOG"
 
+      - name: Open at the size it was left at
+        # 668. The owner's words (24 December 2026): "I also want the app's windows to remember the last size that it was set
+        # at on my devices and reopen to that same size the same way it is done on Ingenium and Phaistos". With no size kept
+        # the window opens over most of the screen; with a size kept in window.json (as resizing the window keeps it), it opens
+        # at that size. The app's own record says which, and the size.
+        run: |
+          cd "$PROJ"
+          APP="dist/The Forge.app/Contents/MacOS/The Forge"
+          LOG="dist/The Forge.app/Contents/MacOS/the_forge_crash.log"
+          KEPT="$HOME/Library/Application Support/TheForge/window.json"
+          FLAG="$HOME/Library/Application Support/TheForge/the_forge_session.flag"
+          once() {
+            rm -f "$LOG" "$HOME/the_forge_crash.log" "$FLAG"
+            "$APP" > "$RUNNER_TEMP/size-$1.txt" 2>&1 &
+            PID=$!; T=0
+            while [ $T -lt 40 ]; do
+              sleep 2; T=$((T+2))
+              if grep -hq "window: opens at" "$LOG" "$HOME/the_forge_crash.log" 2>/dev/null; then break; fi
+            done
+            sleep 3
+            grep -h "window: opens at" "$LOG" "$HOME/the_forge_crash.log" 2>/dev/null | tail -n 1 > "$RUNNER_TEMP/size-$1.line" || true
+            osascript -e 'tell application "The Forge" to quit' > /dev/null 2>&1 || true
+            sleep 4
+            kill $PID 2>/dev/null || true; sleep 2; kill -9 $PID 2>/dev/null || true
+            rm -f "$FLAG"
+          }
+          rm -f "$KEPT"
+          once none
+          echo "with no size kept: $(cat "$RUNNER_TEMP/size-none.line")"
+          grep -q "most of the screen" "$RUNNER_TEMP/size-none.line" || { echo "THE FIRST START DID NOT OPEN OVER MOST OF THE SCREEN"; cat "$LOG" "$HOME/the_forge_crash.log" 2>/dev/null; exit 1; }
+          mkdir -p "$(dirname "$KEPT")"
+          echo '{"w": 900, "h": 640}' > "$KEPT"
+          once kept
+          echo "with 900 by 640 kept: $(cat "$RUNNER_TEMP/size-kept.line")"
+          grep -q "opens at 900x640 (the size it was left at" "$RUNNER_TEMP/size-kept.line" || { echo "THE APP DID NOT OPEN AT THE SIZE IT WAS LEFT AT"; cat "$LOG" "$HOME/the_forge_crash.log" 2>/dev/null; exit 1; }
+          echo "RESULT: the window opens over most of the screen at first, then at the size it was left at"
+          rm -f "$KEPT" "$LOG"
+
       - name: Keep the screenshots with this run
         if: always()
         uses: actions/upload-artifact@v6
@@ -168,11 +206,29 @@ jobs:
           path: ${{ runner.temp }}/shots
           if-no-files-found: warn
 
+      - name: Take away the icon the test openings left
+        # 668. The owner's words (25 December 2026): "The Forge and Clavis's apps logos are still shrunken and have the white
+        # greyish sqaure around them on my mac's desktop and dock, please remove it". GitHub's Mac is macOS 26, so the test
+        # openings above gave this copy of the app its round seal as a custom icon: the file "Icon\r" at the top of the bundle
+        # and a Finder flag on it. The zip kept the file but not the flag, and the app, finding the file on the owner's Mac,
+        # never gave itself its seal there. Both are taken away, and the seal the build gave the app is checked whole; the app
+        # gives itself its seal at its first start on the owner's Mac (and, from 668, whenever the seal is not really there).
+        run: |
+          cd "$PROJ/dist"
+          A="The Forge.app"
+          if [ -e "$A/Icon"$'\r' ]; then rm -f "$A/Icon"$'\r'; echo "The icon file the test openings left was taken away."; else echo "No icon file was left."; fi
+          xattr -d com.apple.FinderInfo "$A" 2>/dev/null && echo "The Finder flag was taken away." || true
+          if codesign --verify --deep --strict "$A"; then echo "The app's seal is whole."; else
+            codesign --force --sign - --timestamp=none "$A" && codesign --verify --deep --strict "$A" && echo "The app was sealed again, and its seal is whole."; fi
+
       - name: Pack the app
         run: |
           cd "$PROJ/dist"
           ditto -c -k --sequesterRsrc --keepParent "The Forge.app" "$GITHUB_WORKSPACE/The-Forge-Mac.zip"
           ls -la "$GITHUB_WORKSPACE/The-Forge-Mac.zip"
+          # 668: the download carries no icon file of a test opening
+          if unzip -l "$GITHUB_WORKSPACE/The-Forge-Mac.zip" | grep -q "The Forge.app/Icon"; then echo "THE ZIP CARRIES AN ICON FILE"; exit 1; fi
+          echo "The zip carries no icon file of a test opening."
 
       - name: Keep the app with this run
         uses: actions/upload-artifact@v6

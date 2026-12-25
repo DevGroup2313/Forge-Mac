@@ -1033,6 +1033,30 @@ def show_seal_in_dock(picture):
             pass
 
 
+def _has_custom_icon(path):
+    """668: True only when Finder really shows a custom icon for the folder at path (the app, or a copy of it): its Finder
+    information carries the custom-icon flag (kHasCustomIcon, 0x0400) and its file "Icon\\r" holds the picture in its
+    resource fork. Before 668 the file "Icon\\r" alone was taken for the icon; GitHub's Mac build, which opens the app on
+    macOS 26 to test it, left that file in the download without the flag, so the app never gave itself its seal and macOS
+    showed the shrunk icon in its grey square. The owner's words (25 December 2026): "The Forge and Clavis's apps logos are
+    still shrunken and have the white greyish sqaure around them on my mac's desktop and dock, please remove it"."""
+    try:
+        import ctypes, ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        libc.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+        libc.getxattr.restype = ctypes.c_ssize_t
+        buf = ctypes.create_string_buffer(32)
+        n = libc.getxattr(os.fsencode(path), b"com.apple.FinderInfo", buf, 32, 0, 0)
+        if n < 10 or not (((buf.raw[8] << 8) | buf.raw[9]) & 0x0400):
+            return False
+        icon = os.path.join(path, "Icon\r")
+        if not os.path.isfile(icon):
+            return False
+        return libc.getxattr(os.fsencode(icon), b"com.apple.ResourceFork", None, 0, 0, 0) > 0
+    except Exception:
+        return False
+
+
 def give_bundle_its_seal(picture="the_forge.icns"):
     """642 (as Ingenium 6.1): macOS 26 puts the icon an app ships with in a grey rounded square and shrinks it, unless
     that icon is Apple's rounded square; a custom icon (what Finder's Get Info sets) it leaves as it is, round. The
@@ -1060,9 +1084,15 @@ def give_bundle_its_seal(picture="the_forge.icns"):
         img = NSImage.alloc().initWithContentsOfFile_(pic)
         if img is None:
             return
-        if os.access(bundle, os.W_OK) and not os.path.exists(os.path.join(bundle, "Icon\r")):
-            ok = NSWorkspace.sharedWorkspace().setIcon_forFile_options_(img, bundle, 0)
-            log_problem("mac: the seal was %s as this copy's own icon (%s)" % ("given" if ok else "refused", bundle))
+        if os.access(bundle, os.W_OK) and not _has_custom_icon(bundle):   # 668: the seal really in place, not a file left by a test
+            ws = NSWorkspace.sharedWorkspace()
+            ok = ws.setIcon_forFile_options_(img, bundle, 0)
+            log_note("mac: the seal was %s as this copy's own icon (%s)" % ("given" if ok else "refused", bundle))
+            if ok:
+                try:
+                    ws.noteFileSystemChanged_(bundle)
+                except Exception:
+                    pass
         _seal_shortcuts(bundle, img)
     except Exception:
         try:
@@ -1114,7 +1144,7 @@ def _seal_shortcuts(bundle, img):
                 if not ours and mine:
                     b = NSBundle.bundleWithPath_(p)
                     ours = bool(b is not None and b.bundleIdentifier() == mine)
-                if ours and os.path.exists(os.path.join(p, "Icon\r")):
+                if ours and _has_custom_icon(p):   # 668: its seal really in place
                     continue
             elif os.path.isfile(p):
                 url = NSURL.fileURLWithPath_(p)
