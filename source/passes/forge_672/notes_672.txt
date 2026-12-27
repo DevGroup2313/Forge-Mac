@@ -1,0 +1,5 @@
+The Forge now keeps what it saves under names of its own. It was first made from Carpe Diem, and it still kept its work and its
+settings under Carpe Diem's names, so wherever the two were opened from one address, each could read and change the other's. On its
+first start, 672 copies everything saved under the old names to the new ones, once, and deletes nothing: your work is all there, and
+Carpe Diem keeps its own. The Forge's built-in apps read the same names as The Forge, and its windows talk on a channel of their own.
+Nothing you see changes, by Day or by Night.
