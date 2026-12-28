@@ -1,0 +1,3 @@
+The introduction door now wears The Forge's own colours, type and top bar, by Day and by Night, and its own 3D anvil is back at
+its heart: the gold sunburst, the glowing bar, the hammer and the dial, which strikes and sparks when pressed as before. On older
+tablets the door now keeps its places too.
