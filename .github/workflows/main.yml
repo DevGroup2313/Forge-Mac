@@ -14,6 +14,9 @@ name: Build The Forge for Mac
 
 on:
   push:
+    paths-ignore:
+      - '.github/size-check/**'             # 28 December 2026: the window-size check, which makes no app
+      - '.github/workflows/check-size.yml'
   workflow_dispatch:
 
 permissions:
