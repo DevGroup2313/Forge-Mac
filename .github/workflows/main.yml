@@ -24,7 +24,9 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    # 28 December 2026: GitHub's own Intel Mac. Its Apple silicon Macs were too few to take this job twice that day ("The job
+    # was not acquired by Runner of type hosted even after multiple attempts"). The app is still built for both kinds of Mac.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - name: Get the project
@@ -92,10 +94,14 @@ jobs:
           cd "$PROJ"
           APP="dist/The Forge.app/Contents/MacOS/The Forge"
           LOG="dist/The Forge.app/Contents/MacOS/the_forge_crash.log"
-          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-            softwareupdate --install-rosetta --agree-to-license > /dev/null 2>&1 || true
+          MODES=x86_64
+          if [ "$(uname -m)" = "arm64" ]; then
+            MODES="arm64 x86_64"
+            if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+              softwareupdate --install-rosetta --agree-to-license > /dev/null 2>&1 || true
+            fi
           fi
-          for MODE in arm64 x86_64; do
+          for MODE in $MODES; do
             rm -f "$LOG" "$HOME/the_forge_crash.log"
             arch -$MODE "$APP" > "$RUNNER_TEMP/run-$MODE.txt" 2>&1 &
             PID=$!
