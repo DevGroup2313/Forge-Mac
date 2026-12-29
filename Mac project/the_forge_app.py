@@ -221,14 +221,19 @@ def print_document(win, name, mime, data_b64):
         return False
     if not raw:
         return False
-    safe = "".join(c for c in str(name or "document") if c.isalnum() or c in " ._-").strip()
-    if not safe:
-        safe = "document"
+    # 647 (forge_shell_647.py): opened only as what it says it is, with the Forge's own extension
+    kind = {"application/pdf": ".pdf", "text/html": ".html", "text/plain": ".txt", "image/png": ".png", "image/jpeg": ".jpg",
+            "image/gif": ".gif", "image/webp": ".webp"}.get(str(mime or "").split(";")[0].strip().lower())
+    if not kind:
+        log_note("print_document: a document of type %r was not opened (a PDF, a web page, plain text or a picture is)" % str(mime)[:60])
+        return False
+    base = os.path.splitext(os.path.basename(str(name or "document").replace("\\", "/")))[0]
+    safe = "".join(c for c in base if c.isalnum() or c in " _-").strip()[:80] or "document"
     try:
         folder = os.path.join(tempfile.gettempdir(), "TheForgePrint")
         os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, safe)
-        with open(path, "wb") as fh:
+        fd, path = tempfile.mkstemp(prefix=safe + "-", suffix=kind, dir=folder)
+        with os.fdopen(fd, "wb") as fh:
             fh.write(raw)
     except Exception as exc:
         log_problem("print_document: could not write %s (%s)" % (safe, exc))
@@ -295,7 +300,13 @@ def save_bytes(win, name, mime, data_b64):
             d = os.path.join(os.path.expanduser("~"), "Downloads")
             if not os.path.isdir(d):
                 d = os.path.expanduser("~")
-            target = os.path.join(d, safe)
+            target = os.path.join(d, safe.lstrip(".") or "download")
+            # 647 (forge_shell_647.py): never over a file already there
+            stem, ext = os.path.splitext(target)
+            n = 2
+            while os.path.exists(target) and n < 1000:
+                target = "%s (%d)%s" % (stem, n, ext)
+                n += 1
         except Exception:
             log_problem("save_bytes: no writable folder")
             return False
@@ -596,8 +607,8 @@ class CarpeApi:
             win = webview.create_window(
                 self.APP_TITLES[which],
                 url=self._app_url + "#cd=" + which,
-                width=1050,
-                height=760,
+                width=_room_size()[0],
+                height=_room_size()[1],
                 min_size=(MIN_WIDTH, MIN_HEIGHT),
                 background_color=self.APP_COLORS[which],
                 confirm_close=False,
@@ -652,19 +663,206 @@ class CarpeApi:
         return self.focus_app("tabula")
 
 
+# 644 (forge_guard_644.py): the Forge's own address answers the Forge's own window only. pywebview serves the page from
+# 127.0.0.1; a request that names any other host (a page that has pointed its own name at 127.0.0.1) is refused before any
+# file is read.
+def _guard_local_server():
+    try:
+        import webview.http as _wh
+    except Exception:
+        return False
+    b = getattr(_wh, "bottle", None)
+    if b is None or getattr(b.run, "_forge_guard", False):
+        return bool(b)
+    orig = b.run
+
+    def run(app=None, *a, **kw):
+        # the port as pywebview gives it (by name), or in its place (bottle.run(app, server, host, port))
+        port, inner = kw.get("port") or (a[2] if len(a) > 2 else None), app
+
+        def guarded(environ, start_response):
+            host = (environ.get("HTTP_HOST") or "").strip().lower()
+            name = host if host.endswith("]") else host.rsplit(":", 1)[0]
+            # with the port known, the window's own address exactly; were a later pywebview to start its server some
+            # other way, the computer's own name alone (a page that rebinds a name always names its own), never a blank window
+            if (port and host in ("127.0.0.1:%s" % port, "localhost:%s" % port, "[::1]:%s" % port)) or                     (not port and name in ("127.0.0.1", "localhost", "[::1]")):
+                return inner(environ, _forge_no_store(start_response))  # 647 (forge_shell_647b.py)
+            body = b"This address answers only the Forge's own window."
+            start_response("421 Misdirected Request", [("Content-Type", "text/plain; charset=utf-8"),
+                                                       ("Content-Length", str(len(body)))])
+            return [body]
+        return orig(guarded, *a, **kw)   # the app first, in its place, however the rest is given
+    run._forge_guard = True
+    b.run = run
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Pass 667: the window opens at the size it was left at.
+# The owner's words (24 December 2026): "I also want the app's windows to remember
+# the last size that it was set at on my devices and reopen to that same size the
+# same way it is done on Ingenium and Phaistos, please make the fix and apply that
+# same recipe to the other apps such as Carpe Diem, the Forge, Lakay, Lares and etc,.
+# because their windows always open up small and I have to constantly resize it".
+# Ingenium's recipe (ingenium_app.py: _window_file, _window_start, _window_keep), as
+# Lakay Build 39 and Lares 0.16 carry it: window.json, in the app's own folder beside
+# the web view's storage; with no size kept yet, most of the screen.
+_WINDOW_SIZE = {}   # the main window's size: as asked for at this start, then as last kept
+
+
+def _window_file():
+    """window.json, in the app's own folder, beside the web view's storage (as Ingenium keeps it)."""
+    try:
+        d = storage_dir()
+        return os.path.join(os.path.dirname(d), "window.json") if d else None
+    except Exception:
+        return None
+
+
+def _window_start(webview):
+    """The main window's first size: as it was last left, cut to the screen if the screen is
+    smaller; else most of the screen it opens on (86 per cent of it, never smaller than the
+    first size of before, never larger than the screen)."""
+    import json
+    w = h = 0
+    why = "no size kept yet: most of the screen"
+    try:
+        p = _window_file()
+        if p and os.path.isfile(p):
+            with open(p, encoding="utf-8") as fh:
+                o = json.load(fh)
+            w, h = int(o.get("w", 0)), int(o.get("h", 0))
+            if w >= MIN_WIDTH and h >= MIN_HEIGHT:
+                why = "the size it was left at"
+                try:  # a size left on a larger display still fits this one
+                    sc = webview.screens[0]
+                    if w > int(sc.width) or h > int(sc.height):
+                        w, h = min(w, int(sc.width)), min(h, int(sc.height))
+                        why = "the size it was left at, cut to this screen"
+                except Exception:
+                    pass
+            else:
+                w = h = 0
+    except Exception:
+        w = h = 0
+        log_note("window: the size it was left at could not be read (%s)" % (sys.exc_info()[1],))
+    if not w:
+        try:
+            sc = webview.screens[0]
+            w = min(int(sc.width), max(DEFAULT_WIDTH, int(sc.width * 0.86)))
+            h = min(int(sc.height), max(DEFAULT_HEIGHT, int(sc.height * 0.86)))
+        except Exception:
+            w, h, why = DEFAULT_WIDTH, DEFAULT_HEIGHT, "no screen to measure: the first size of before"
+    _WINDOW_SIZE.update(w=w, h=h, start=(w, h))
+    log_note("window: opens at %dx%d (%s)" % (w, h, why))
+    return w, h
+
+
+def _window_keep(window, start=None):
+    """Keeps the main window's size in window.json, a moment after it last changed.
+
+    The size is kept as it is asked for at the next start. On a Mac the size a window reports
+    may take in its title bar, which the size it is opened at does not, so the difference seen
+    as it first shows is taken off; else it would grow at every start. pywebview reports and
+    takes sizes in the same units (points on a Mac, logical pixels on Windows at any display
+    scaling), so a size kept at one start is the size of the next. A window put away in the
+    Dock or the taskbar is never kept, and a change made just before closing is kept as it closes."""
+    import json, threading, time
+    st = {"t": None, "dw": 0, "dh": 0, "last": None, "lock": threading.Lock()}
+
+    def measure():
+        try:
+            if not start or not window.events.shown.wait(20):
+                return
+            time.sleep(0.6)
+            dw, dh = int(window.width) - int(start[0]), int(window.height) - int(start[1])
+            st["dw"], st["dh"] = (dw if 0 <= dw <= 80 else 0), (dh if 0 <= dh <= 80 else 0)
+        except Exception:
+            pass
+    threading.Thread(target=measure, name="window-measure", daemon=True).start()
+
+    def write(w, h):
+        p = _window_file()
+        w, h = int(w) - st["dw"], int(h) - st["dh"]
+        if not p or w < MIN_WIDTH or h < MIN_HEIGHT:   # a minimised window is never kept
+            return
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"w": w, "h": h}, fh)
+            os.replace(tmp, p)
+            _WINDOW_SIZE.update(w=w, h=h)
+        except Exception:
+            log_note("window: its size could not be kept in %r (%s)" % (p, sys.exc_info()[1]))
+
+    def save():
+        try:
+            write(window.width, window.height)
+        except Exception:
+            pass
+
+    def on_resized(*a, **_k):
+        try:
+            if len(a) >= 2:
+                st["last"] = (int(a[0]), int(a[1]))
+        except Exception:
+            pass
+        with st["lock"]:
+            if st["t"]:
+                st["t"].cancel()
+            st["t"] = threading.Timer(0.8, save)
+            st["t"].daemon = True
+            st["t"].start()
+
+    def on_closing(*_a, **_k):
+        # the size the last resize reported: asking the window for its size here could wait
+        # on the thread that is closing it
+        with st["lock"]:
+            pending = st["t"] is not None and st["t"].is_alive()
+            if st["t"]:
+                st["t"].cancel()
+        if pending and st["last"]:
+            try:
+                write(*st["last"])
+            except Exception:
+                pass
+    try:
+        window.events.resized += on_resized
+    except Exception:
+        log_note("window: this web view reports no resizing; its size is not remembered")
+    try:
+        window.events.closing += on_closing
+    except Exception:
+        pass
+
+
+def _room_size():
+    """A room's own window opens at the size the main window was last left at (Pass 667);
+    before, it always opened at 1050 by 760."""
+    try:
+        return int(_WINDOW_SIZE["w"]), int(_WINDOW_SIZE["h"])
+    except Exception:
+        return 1050, 760
+
+
 def _make_window(webview, api, app_html):
     """The main window, in one place so its creation can be guarded."""
-    return webview.create_window(
+    _guard_local_server()
+    w, h = _window_start(webview)
+    window = webview.create_window(
         WINDOW_TITLE,
         url=app_html,
-        width=DEFAULT_WIDTH,
-        height=DEFAULT_HEIGHT,
+        width=w,
+        height=h,
         min_size=(MIN_WIDTH, MIN_HEIGHT),
         background_color=ACCENT_BLUE,
         confirm_close=False,
         text_select=True,
         js_api=api,
     )
+    _window_keep(window, (w, h))
+    return window
 
 
 
@@ -835,6 +1033,489 @@ def show_seal_in_dock(picture):
             pass
 
 
+def _has_custom_icon(path):
+    """668: True only when Finder really shows a custom icon for the folder at path (the app, or a copy of it): its Finder
+    information carries the custom-icon flag (kHasCustomIcon, 0x0400) and its file "Icon\\r" holds the picture in its
+    resource fork. Before 668 the file "Icon\\r" alone was taken for the icon; GitHub's Mac build, which opens the app on
+    macOS 26 to test it, left that file in the download without the flag, so the app never gave itself its seal and macOS
+    showed the shrunk icon in its grey square. The owner's words (25 December 2026): "The Forge and Clavis's apps logos are
+    still shrunken and have the white greyish sqaure around them on my mac's desktop and dock, please remove it"."""
+    try:
+        import ctypes, ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        libc.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+        libc.getxattr.restype = ctypes.c_ssize_t
+        buf = ctypes.create_string_buffer(32)
+        n = libc.getxattr(os.fsencode(path), b"com.apple.FinderInfo", buf, 32, 0, 0)
+        if n < 10 or not (((buf.raw[8] << 8) | buf.raw[9]) & 0x0400):
+            return False
+        icon = os.path.join(path, "Icon\r")
+        if not os.path.isfile(icon):
+            return False
+        return libc.getxattr(os.fsencode(icon), b"com.apple.ResourceFork", None, 0, 0, 0) > 0
+    except Exception:
+        return False
+
+
+def give_bundle_its_seal(picture="the_forge.icns"):
+    """642 (as Ingenium 6.1): macOS 26 puts the icon an app ships with in a grey rounded square and shrinks it, unless
+    that icon is Apple's rounded square; a custom icon (what Finder's Get Info sets) it leaves as it is, round. The
+    owner's words (20 October 2026): "For the Forge its even worse, the icon only looks like the circle seal on the
+    Dock when the app is open, other than that its shrunk inside of the square". So on macOS 26 and later the app gives
+    its own bundle the round seal as its custom icon, once for each copy of the app (a new build arrives without one),
+    and gives it to its shortcuts and copies on the Desktop. The Desktop, the Applications folder and the Dock then
+    show the seal at its full size, open or closed. Nothing changes on an older Mac."""
+    if sys.platform != "darwin":
+        return
+    try:
+        if int(os.uname().release.split(".")[0]) < 25:   # Darwin 25 is macOS 26
+            return
+        bundle = os.path.abspath(sys.executable)
+        while bundle and bundle != os.path.dirname(bundle) and not bundle.endswith(".app"):
+            bundle = os.path.dirname(bundle)
+        if not bundle.endswith(".app") or not os.path.isdir(bundle):
+            return
+        pic = resource_path(picture)
+        if not os.path.isfile(pic):
+            pic = resource_path("the_forge.png")
+        if not os.path.isfile(pic):
+            return
+        from AppKit import NSImage, NSWorkspace
+        img = NSImage.alloc().initWithContentsOfFile_(pic)
+        if img is None:
+            return
+        if os.access(bundle, os.W_OK) and not _has_custom_icon(bundle):   # 668: the seal really in place, not a file left by a test
+            ws = NSWorkspace.sharedWorkspace()
+            ok = ws.setIcon_forFile_options_(img, bundle, 0)
+            log_note("mac: the seal was %s as this copy's own icon (%s)" % ("given" if ok else "refused", bundle))
+            if ok:
+                try:
+                    ws.noteFileSystemChanged_(bundle)
+                except Exception:
+                    pass
+        _seal_shortcuts(bundle, img)
+    except Exception:
+        try:
+            log_problem("mac: custom icon", sys.exc_info())
+        except Exception:
+            pass
+
+
+def _seal_shortcuts(bundle, img):
+    """642: the shortcuts to this app on the Desktop (Finder aliases, symbolic links) and copies of it there get the round
+    seal as their own icon too. The owner's words (20 October 2026): "It looks fine on the applications list on the mac
+    and on the Dock but the shortcut on the desktop has the grey look." A shortcut is a file of its own, which macOS 26
+    draws with the app's shipped icon in its grey square; a custom icon on the shortcut itself is left as it is, round.
+    Each one is given the seal once (seal_shortcuts.json, beside the stored session, remembers which)."""
+    import json
+    from AppKit import NSWorkspace
+    from Foundation import NSURL, NSBundle
+    ws = NSWorkspace.sharedWorkspace()
+    real = os.path.realpath(bundle)
+    try:
+        mine = NSBundle.bundleWithPath_(bundle).bundleIdentifier()
+    except Exception:
+        mine = None
+    rec_path = None
+    try:
+        d = storage_dir()
+        rec_path = os.path.join(os.path.dirname(d), "seal_shortcuts.json") if d else None
+    except Exception:
+        rec_path = None
+    rec = {}
+    try:
+        if rec_path and os.path.isfile(rec_path):
+            with open(rec_path, encoding="utf-8") as fh:
+                rec = json.load(fh) or {}
+    except Exception:
+        rec = {}
+    desk = os.path.expanduser("~/Desktop")
+    if not os.path.isdir(desk):
+        return
+    changed = False
+    for name in sorted(os.listdir(desk)):
+        p = os.path.join(desk, name)
+        try:
+            ours = False
+            if os.path.islink(p):
+                ours = os.path.realpath(p) == real
+            elif name.endswith(".app") and os.path.isdir(p):
+                ours = os.path.realpath(p) == real
+                if not ours and mine:
+                    b = NSBundle.bundleWithPath_(p)
+                    ours = bool(b is not None and b.bundleIdentifier() == mine)
+                if ours and _has_custom_icon(p):   # 668: its seal really in place
+                    continue
+            elif os.path.isfile(p):
+                url = NSURL.fileURLWithPath_(p)
+                res = NSURL.URLByResolvingAliasFileAtURL_options_error_(url, 1 << 8, None)
+                to = res[0] if isinstance(res, tuple) else res
+                if to is not None and to.path() and os.path.realpath(str(to.path())) != os.path.realpath(p):
+                    ours = os.path.realpath(str(to.path())) == real
+            if not ours:
+                continue
+            st = os.lstat(p)
+            if rec.get(p) == [st.st_ino, int(st.st_mtime)]:
+                continue
+            if ws.setIcon_forFile_options_(img, p, 0):
+                st = os.lstat(p)
+                rec[p] = [st.st_ino, int(st.st_mtime)]
+                changed = True
+                try:
+                    ws.noteFileSystemChanged_(p)
+                except Exception:
+                    pass
+                log_problem("mac: the seal was given to the shortcut " + p)
+        except Exception:
+            log_problem("mac: shortcut icon " + p, sys.exc_info())
+    if changed and rec_path:
+        try:
+            with open(rec_path, "w", encoding="utf-8") as fh:
+                json.dump(rec, fh)
+        except Exception:
+            pass
+
+
+# ---- PASS 643 (20 October 2026): Refresh from the Mac's own menu and keys ----------------------------------------
+# The owner's words: "I want a refresh button added to Ingenium and the Forge, that refreshed the app if it glitches
+# or freezes." The page has its own Refresh key, which saves first, but a frozen page cannot answer a key of its own.
+# So the app menu holds "Refresh The Forge", and Command+R reaches the app before the page: the page is asked to
+# refresh itself (saving first); when it gives no answer within two seconds, the window loads the page again by itself.
+_REFRESH = {"monitor": None, "url": None, "lock": None}
+
+
+def _refresh_window(window):
+    """Runs on its own thread (a menu action or the key monitor starts it)."""
+    import threading
+    if _REFRESH["lock"] is None:
+        _REFRESH["lock"] = threading.Lock()
+    if not _REFRESH["lock"].acquire(False):
+        return
+    try:
+        answer = {}
+
+        def _ask():
+            try:
+                answer["v"] = window.evaluate_js(
+                    "(function(){try{var f=window.forgeRefresh||window.ingRefresh;if(typeof f==='function'){f('menu');return 'page';}}"
+                    "catch(e){}return 'none';})()")
+            except BaseException:
+                answer["v"] = "!" + repr(sys.exc_info()[1])
+
+        t = threading.Thread(target=_ask, daemon=True)
+        t.start()
+        t.join(2.0)
+        if answer.get("v") == "page":
+            log_problem("refresh: the page refreshes itself")
+            return
+        log_problem("refresh: no answer from the page (%r); the window loads it again" % (answer.get("v"),))
+        try:
+            url = window.get_current_url()
+        except BaseException:
+            url = None
+        url = url or _REFRESH["url"]
+        if url:
+            window.load_url(url)
+    except BaseException:
+        log_problem("refresh failed", sys.exc_info())
+    finally:
+        _REFRESH["lock"].release()
+
+
+def _refresh_menu(webview, window):
+    """The app menu's "Refresh The Forge", or None where this pywebview cannot add to the app menu (6.2 and later can)."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import re
+        ver = tuple(int(x) for x in re.findall(r"\d+", str(getattr(webview, "__version__", "0")))[:2])
+        if ver < (6, 2):
+            return None
+        from webview.menu import Menu, MenuAction
+
+        def refresh_the_forge():
+            _refresh_window(window)
+
+        return [Menu("__app__", [MenuAction("Refresh The Forge", refresh_the_forge)])]
+    except Exception:
+        log_problem("refresh menu: not available", sys.exc_info())
+        return None
+
+
+def _install_refresh_key_monitor(window):
+    """macOS only: Command+R (with Shift too) in the main window refreshes, even while the page is frozen."""
+    if _REFRESH["monitor"] is not None or sys.platform != "darwin":
+        return
+    try:
+        import threading
+        import AppKit
+        mask = getattr(AppKit, "NSEventMaskKeyDown", getattr(AppKit, "NSKeyDownMask", 1 << 10))
+        flag_cmd = getattr(AppKit, "NSEventModifierFlagCommand", getattr(AppKit, "NSCommandKeyMask", 1 << 20))
+        flag_alt = getattr(AppKit, "NSEventModifierFlagOption", getattr(AppKit, "NSAlternateKeyMask", 1 << 19))
+        flag_ctrl = getattr(AppKit, "NSEventModifierFlagControl", getattr(AppKit, "NSControlKeyMask", 1 << 18))
+
+        def _handler(ev):
+            try:
+                f = ev.modifierFlags()
+                if not (f & flag_cmd) or (f & flag_alt) or (f & flag_ctrl):
+                    return ev
+                if str(ev.charactersIgnoringModifiers() or "").lower() != "r":
+                    return ev
+                win = ev.window()
+                if win is None or str(win.title() or "") != WINDOW_TITLE:
+                    return ev
+                threading.Thread(target=_refresh_window, args=(window,), daemon=True).start()
+                return None  # the app has it; the page does not see it as well
+            except BaseException:
+                return ev
+
+        _REFRESH["monitor"] = AppKit.NSEvent.addLocalMonitorForEventsMatchingMask_handler_(mask, _handler)
+        log_problem("refresh key monitor installed" if _REFRESH["monitor"] is not None else "refresh key monitor: AppKit refused it")
+    except Exception:
+        log_problem("refresh key monitor failed", sys.exc_info())
+
+
+def _start_refresh_keys(window):
+    """The key monitor installs on the main thread once the window has settled (PyObjCTools' AppHelper, which
+    pywebview itself carries)."""
+    if sys.platform != "darwin":
+        return
+    import threading
+    import time
+
+    def _boot():
+        time.sleep(1.2)
+        try:
+            from PyObjCTools import AppHelper
+            AppHelper.callAfter(_install_refresh_key_monitor, window)
+        except Exception:
+            _install_refresh_key_monitor(window)
+
+    threading.Thread(target=_boot, daemon=True).start()
+
+
+def _guard_bridge_frames():
+    """647 (forge_shell_647.py): on a Mac, answer a call from the page only when it comes from the main frame of the Forge's
+    own page, never from a frame inside it (pywebview's message handler is defined in every frame and does not check)."""
+    if sys.platform != "darwin":
+        return
+    try:
+        import objc
+        from webview.platforms import cocoa as _pc
+        base = _pc.BrowserView.JSBridge
+        if getattr(base, "_forge_guarded", False):
+            return
+
+        class ForgeFrameGuardedJSBridge(base):
+            def userContentController_didReceiveScriptMessage_(self, controller, message):
+                try:
+                    info = message.frameInfo()
+                    if info is None or not info.isMainFrame():
+                        return
+                    origin = info.securityOrigin()
+                    host = str(origin.host() or "") if origin is not None else ""
+                    proto = str(origin.protocol() or "").lower() if origin is not None else ""
+                    # the Forge's own page: from its file, or from pywebview's own address; never a website
+                    if not (host in ("127.0.0.1", "localhost") or proto in ("file", "about") or (proto == "" and host == "")):
+                        return
+                except Exception:
+                    return
+                objc.super(ForgeFrameGuardedJSBridge, self).userContentController_didReceiveScriptMessage_(controller, message)
+
+        ForgeFrameGuardedJSBridge._forge_guarded = True
+        _pc.BrowserView.JSBridge = ForgeFrameGuardedJSBridge
+    except Exception:
+        log_problem("guard of the page's calls to the program could not be set", sys.exc_info())
+
+
+_CARE = {"attached": False, "reloads": [], "told": False, "gpu": 0, "refs": []}
+
+
+def _care_say(text):
+    if not _CARE["told"]:
+        _CARE["told"] = True
+        import threading as _th
+        _th.Thread(target=tell_user, args=(text,), daemon=True).start()
+
+
+def _forge_care_attach(window):
+    """647 (forge_shell_647.py), Windows: listen for the web view's processes stopping. Once, from the first page load (the web
+    view exists by then); the listening itself is set up on the window's own thread."""
+    if _CARE["attached"] or not sys.platform.startswith("win"):
+        return
+    _CARE["attached"] = True
+    try:
+        import time as _t
+        import clr  # noqa: F401  (pythonnet, already loaded by the window)
+        from System import Func, Type
+        from Microsoft.Web.WebView2.Core import CoreWebView2ProcessFailedKind as K
+        form = getattr(window, "native", None)
+        wv = getattr(form, "webview", None) if form is not None else None
+        if wv is None:
+            log_problem("care: the web view could not be reached; a page whose process stops will not come back by itself")
+            return
+
+        def failed(_sender, args):
+            try:
+                kind = args.ProcessFailedKind
+                more = ""
+                try:
+                    more = " (%s, exit code %s)" % (args.Reason, args.ExitCode)
+                except Exception:
+                    pass
+                now = _t.time()
+                if kind == K.RenderProcessExited:
+                    recent = [x for x in _CARE["reloads"] if now - x < 120]
+                    if len(recent) >= 3:
+                        log_note("page: its process stopped again%s, after three new starts in two minutes; left as it is" % more)
+                        _care_say("The Forge's page stopped working several times in a row.\n\nYour work is saved as you go. "
+                                  "Please close The Forge and open it again.\n\nDetails were written to:\n  %s" % crash_log_path())
+                        return
+                    recent.append(now)
+                    _CARE["reloads"] = recent
+                    log_note("page: its process stopped%s; the page is loaded again" % more)
+                    wv.CoreWebView2.Reload()
+                elif kind == K.RenderProcessUnresponsive:
+                    log_note("page: its process is not answering%s; left to finish what it is doing" % more)
+                elif kind == K.GpuProcessExited:
+                    _CARE["gpu"] += 1
+                    log_note("graphics: the graphics process stopped%s (%d this run)" % (more, _CARE["gpu"]))
+                    path = _safe_graphics_file()
+                    if _CARE["gpu"] >= 2 and not os.path.isfile(path) and _remember_safe_graphics(path, 1):
+                        log_note("graphics: safe graphics kept for the next start (%s)" % path)
+                elif kind == K.BrowserProcessExited:
+                    log_note("web view: its own process stopped%s; the window cannot show the page until The Forge is opened again" % more)
+                    _care_say("The Forge's window stopped working (its web view closed).\n\nYour work is saved as you go. "
+                              "Please close The Forge and open it again.")
+                else:
+                    log_note("web view: a helper process stopped (%s)%s" % (kind, more))
+            except BaseException:
+                log_problem("care: a stopped process could not be handled", sys.exc_info())
+
+        def attach():
+            core = wv.CoreWebView2
+            if core is None:
+                log_problem("care: the web view is not ready; a page whose process stops will not come back by itself")
+                return None
+            core.ProcessFailed += failed
+            _CARE["refs"].append(failed)
+            ver = ""
+            try:
+                ver = str(core.Environment.BrowserVersionString)
+            except Exception:
+                pass
+            log_note("care: listening for the page's processes stopping (web view %s)" % (ver or "version unknown"))
+            return None
+        form.Invoke(Func[Type](attach))
+    except BaseException:
+        log_problem("care: could not listen to the web view", sys.exc_info())
+
+
+def _forge_no_store(start_response):
+    """647 (forge_shell_647b.py): every answer from the Forge's own address says it is not to be kept."""
+    def sr(status, headers, exc_info=None):
+        keep = [(k, v) for (k, v) in headers if k.lower() not in ("cache-control", "expires", "pragma", "etag", "last-modified")]
+        keep += [("Cache-Control", "no-store, max-age=0"), ("Pragma", "no-cache"), ("Expires", "0")]
+        if exc_info is not None:
+            return start_response(status, keep, exc_info)
+        return start_response(status, keep)
+    return sr
+
+
+def _page_build(path):
+    """The build the Forge's page names (window.CD_BUILD's pass and stamp), read from the file, or ''."""
+    import re as _re
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        m = _re.search(rb'window\.CD_BUILD=\{date:"[^"]*",pass:"(\d+)",stamp:"([^"]*)"', data)
+        return (m.group(1) + b" " + m.group(2)).decode("ascii", "replace") if m else ""
+    except Exception:
+        return ""
+
+
+def _forget_old_pages(app_html):
+    """647 (forge_shell_647b.py): the first time a build starts, the web view's cache of pages is emptied, so the window shows
+    this build's page and not one kept from an earlier build at the same address. The work (local storage, the databases) is
+    never touched."""
+    build = _page_build(app_html)
+    store = storage_dir()
+    if not build or not store:
+        return
+    note = os.path.join(os.path.dirname(store), "page_build.txt")
+    try:
+        with open(note, encoding="utf-8") as fh:
+            before = fh.read().strip()
+    except Exception:
+        before = ""
+    if before == build:
+        return
+    emptied = False
+    try:
+        if sys.platform == "darwin":
+            import time as _t
+            import WebKit
+            from Foundation import NSDate, NSRunLoop, NSSet
+            kinds = NSSet.setWithArray_([WebKit.WKWebsiteDataTypeDiskCache, WebKit.WKWebsiteDataTypeMemoryCache])
+            done = {"ok": False}
+
+            def _done():
+                done["ok"] = True
+            WebKit.WKWebsiteDataStore.defaultDataStore().removeDataOfTypes_modifiedSince_completionHandler_(
+                kinds, NSDate.dateWithTimeIntervalSince1970_(0), _done)
+            end = _t.time() + 5
+            while not done["ok"] and _t.time() < end:
+                NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.05))
+            emptied = done["ok"]
+        elif sys.platform.startswith("win"):
+            import shutil as _sh
+            for rel in (("EBWebView", "Default", "Cache"), ("EBWebView", "Default", "Code Cache")):
+                p = os.path.join(store, *rel)
+                if os.path.isdir(p):
+                    _sh.rmtree(p, ignore_errors=True)
+            emptied = True
+    except Exception:
+        log_problem("page cache: could not be emptied", sys.exc_info())
+    log_note("page: build %s starts (the build before: %s); the web view's cache of pages %s"
+             % (build, before or "none noted", "emptied" if emptied else "NOT emptied"))
+    if emptied:
+        try:
+            with open(note, "w", encoding="utf-8") as fh:
+                fh.write(build)
+        except Exception:
+            pass
+
+
+def _forge_web_links_only(app_html):
+    """648 (forge_shell_648.py): the system is asked to open only a web address (http or https), or the Forge's own page."""
+    import re as _re
+    try:
+        import webbrowser as _wb
+    except Exception:
+        return
+    if getattr(_wb.open, "_forge_web_only", False):
+        return
+    own = ""
+    try:
+        import pathlib as _pl
+        own = _pl.Path(app_html).as_uri() if app_html else ""
+    except Exception:
+        own = ""
+
+    def _only_web(fn):
+        def opener(url, *a, **k):
+            u = str(url or "").strip()
+            if not (_re.match(r"(?i)^https?://[^\s\x00-\x1f]+$", u) or (own and u == own)):
+                log_note("links: %r was not handed to the system (only web addresses, http and https, are opened)" % u[:160])
+                return False
+            return fn(u, *a, **k)
+        opener._forge_web_only = True
+        return opener
+    for name in ("open", "open_new", "open_new_tab"):
+        if hasattr(_wb, name):
+            setattr(_wb, name, _only_web(getattr(_wb, name)))
+
+
 def main():
     skip_server_name_lookup()
     app_html = find_app_html()
@@ -851,6 +1532,11 @@ def main():
         )
         sys.exit(1)
 
+    try:
+        _forget_old_pages(app_html)  # 647 (forge_shell_647b.py)
+        _forge_web_links_only(app_html)  # 648 (forge_shell_648.py)
+    except Exception:
+        log_problem("page cache: the check failed", sys.exc_info())
     log_problem("start: locating the window component")
     try:
         import webview  # pywebview
@@ -957,6 +1643,7 @@ def main():
         log_problem("could not watch the window closing")
     try:
         window.events.loaded += _page_loaded
+        window.events.loaded += lambda *_a, **_k: _forge_care_attach(window)  # 647 (forge_shell_647.py)
     except Exception:
         pass
 
@@ -980,10 +1667,22 @@ def main():
     # unpack directory. An older pywebview may not accept either, so the failure
     # is caught and RECORDED rather than passing silently, because passing
     # silently is exactly how the data loss went unnoticed.
+    _guard_bridge_frames()  # 647 (forge_shell_647.py)
     show_seal_in_dock('the_forge.png')
+    give_bundle_its_seal()
     _store = storage_dir()
+    _REFRESH["url"] = app_url
+    _menu = _refresh_menu(webview, window)  # PASS 643: "Refresh The Forge" in the app menu, and Command+R
+    _start_refresh_keys(window)
     try:
-        if _store:
+        if _store and _menu:
+            try:
+                webview.start(gui=None, debug=False, private_mode=False, storage_path=_store, menu=_menu)
+            except TypeError:
+                log_problem("webview.start refused the menu; starting without it")
+                webview.start(gui=None, debug=False, private_mode=False, storage_path=_store)
+            _end_session()
+        elif _store:
             webview.start(gui=None, debug=False, private_mode=False, storage_path=_store)
             _end_session()
         else:

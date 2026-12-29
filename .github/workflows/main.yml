@@ -14,6 +14,9 @@ name: Build The Forge for Mac
 
 on:
   push:
+    paths-ignore:
+      - '.github/size-check/**'             # 28 December 2026: the window-size check, which makes no app
+      - '.github/workflows/check-size.yml'
   workflow_dispatch:
 
 permissions:
@@ -21,11 +24,13 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    # 28 December 2026: GitHub's own Intel Mac. Its Apple silicon Macs were too few to take this job twice that day ("The job
+    # was not acquired by Runner of type hosted even after multiple attempts"). The app is still built for both kinds of Mac.
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - name: Get the project
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, runs on Node.js 24
+        uses: actions/checkout@v5
 
       - name: Find the project folder
         run: |
@@ -89,10 +94,14 @@ jobs:
           cd "$PROJ"
           APP="dist/The Forge.app/Contents/MacOS/The Forge"
           LOG="dist/The Forge.app/Contents/MacOS/the_forge_crash.log"
-          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-            softwareupdate --install-rosetta --agree-to-license > /dev/null 2>&1 || true
+          MODES=x86_64
+          if [ "$(uname -m)" = "arm64" ]; then
+            MODES="arm64 x86_64"
+            if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+              softwareupdate --install-rosetta --agree-to-license > /dev/null 2>&1 || true
+            fi
           fi
-          for MODE in arm64 x86_64; do
+          for MODE in $MODES; do
             rm -f "$LOG" "$HOME/the_forge_crash.log"
             arch -$MODE "$APP" > "$RUNNER_TEMP/run-$MODE.txt" 2>&1 &
             PID=$!
@@ -107,6 +116,10 @@ jobs:
               if [ "$CODE" = "200" ]; then break; fi
             done
             echo "$MODE: the app's page server answered $CODE after $T seconds"
+            # 647: the page must go out marked not to be kept, or the web view can show a page kept from an earlier build
+            HDR=$(curl -s -D - -o /dev/null --max-time 5 http://127.0.0.1:42001/the_forge.html | tr -d '\r' | grep -i '^cache-control:' || true)
+            echo "$MODE: the page's caching header: ${HDR:-none}"
+            case "$HDR" in *no-store*) ;; *) echo "$MODE: the page is not marked no-store, so a new build could show an old page"; exit 1;; esac
             screencapture -x "$RUNNER_TEMP/shots/mac-$MODE-first.png" 2>/dev/null || echo "no screenshot"
             if [ $T -lt 40 ]; then sleep $((40-T)); fi
             screencapture -x "$RUNNER_TEMP/shots/mac-$MODE-40s.png" 2>/dev/null || echo "no screenshot"
@@ -115,7 +128,10 @@ jobs:
             echo "--- what the app recorded ($MODE) ---"
             cat "$LOG" 2>/dev/null || cat "$HOME/the_forge_crash.log" 2>/dev/null || echo "(nothing)"
             if grep -q "Traceback" "$LOG" "$HOME/the_forge_crash.log" 2>/dev/null; then echo "$MODE: a fault was recorded"; exit 1; fi
+            echo "$MODE: $(grep -h 'page: build' "$LOG" "$HOME/the_forge_crash.log" 2>/dev/null | tail -1 || true)"
           done
+          # 647: the first start of this build emptied the web view's cache of pages (the build is noted for the next start)
+          cat "$HOME/Library/Application Support/TheForge/page_build.txt" 2>/dev/null && echo " (the build noted)" || { echo "the build was not noted: the page cache was not emptied"; exit 1; }
           rm -f "$LOG"
 
       - name: Quit the app three times as a person does, then open it again
@@ -153,22 +169,78 @@ jobs:
           echo "RESULT: every Quit was clean, and the fourth start opened the app's own window"
           rm -f "$LOG"
 
+      - name: Open at the size it was left at
+        # 668. The owner's words (24 December 2026): "I also want the app's windows to remember the last size that it was set
+        # at on my devices and reopen to that same size the same way it is done on Ingenium and Phaistos". With no size kept
+        # the window opens over most of the screen; with a size kept in window.json (as resizing the window keeps it), it opens
+        # at that size. The app's own record says which, and the size.
+        run: |
+          cd "$PROJ"
+          APP="dist/The Forge.app/Contents/MacOS/The Forge"
+          LOG="dist/The Forge.app/Contents/MacOS/the_forge_crash.log"
+          KEPT="$HOME/Library/Application Support/TheForge/window.json"
+          FLAG="$HOME/Library/Application Support/TheForge/the_forge_session.flag"
+          once() {
+            rm -f "$LOG" "$HOME/the_forge_crash.log" "$FLAG"
+            "$APP" > "$RUNNER_TEMP/size-$1.txt" 2>&1 &
+            PID=$!; T=0
+            while [ $T -lt 40 ]; do
+              sleep 2; T=$((T+2))
+              if grep -hq "window: opens at" "$LOG" "$HOME/the_forge_crash.log" 2>/dev/null; then break; fi
+            done
+            sleep 3
+            grep -h "window: opens at" "$LOG" "$HOME/the_forge_crash.log" 2>/dev/null | tail -n 1 > "$RUNNER_TEMP/size-$1.line" || true
+            osascript -e 'tell application "The Forge" to quit' > /dev/null 2>&1 || true
+            sleep 4
+            kill $PID 2>/dev/null || true; sleep 2; kill -9 $PID 2>/dev/null || true
+            rm -f "$FLAG"
+          }
+          rm -f "$KEPT"
+          once none
+          echo "with no size kept: $(cat "$RUNNER_TEMP/size-none.line")"
+          grep -q "most of the screen" "$RUNNER_TEMP/size-none.line" || { echo "THE FIRST START DID NOT OPEN OVER MOST OF THE SCREEN"; cat "$LOG" "$HOME/the_forge_crash.log" 2>/dev/null; exit 1; }
+          mkdir -p "$(dirname "$KEPT")"
+          echo '{"w": 900, "h": 640}' > "$KEPT"
+          once kept
+          echo "with 900 by 640 kept: $(cat "$RUNNER_TEMP/size-kept.line")"
+          grep -q "opens at 900x640 (the size it was left at" "$RUNNER_TEMP/size-kept.line" || { echo "THE APP DID NOT OPEN AT THE SIZE IT WAS LEFT AT"; cat "$LOG" "$HOME/the_forge_crash.log" 2>/dev/null; exit 1; }
+          echo "RESULT: the window opens over most of the screen at first, then at the size it was left at"
+          rm -f "$KEPT" "$LOG"
+
       - name: Keep the screenshots with this run
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2, runs on Node.js 24
+        uses: actions/upload-artifact@v6
         with:
           name: mac-screenshots
           path: ${{ runner.temp }}/shots
           if-no-files-found: warn
+
+      - name: Take away the icon the test openings left
+        # 668. The owner's words (25 December 2026): "The Forge and Clavis's apps logos are still shrunken and have the white
+        # greyish sqaure around them on my mac's desktop and dock, please remove it". GitHub's Mac is macOS 26, so the test
+        # openings above gave this copy of the app its round seal as a custom icon: the file "Icon\r" at the top of the bundle
+        # and a Finder flag on it. The zip kept the file but not the flag, and the app, finding the file on the owner's Mac,
+        # never gave itself its seal there. Both are taken away, and the seal the build gave the app is checked whole; the app
+        # gives itself its seal at its first start on the owner's Mac (and, from 668, whenever the seal is not really there).
+        run: |
+          cd "$PROJ/dist"
+          A="The Forge.app"
+          if [ -e "$A/Icon"$'\r' ]; then rm -f "$A/Icon"$'\r'; echo "The icon file the test openings left was taken away."; else echo "No icon file was left."; fi
+          xattr -d com.apple.FinderInfo "$A" 2>/dev/null && echo "The Finder flag was taken away." || true
+          if codesign --verify --deep --strict "$A"; then echo "The app's seal is whole."; else
+            codesign --force --sign - --timestamp=none "$A" && codesign --verify --deep --strict "$A" && echo "The app was sealed again, and its seal is whole."; fi
 
       - name: Pack the app
         run: |
           cd "$PROJ/dist"
           ditto -c -k --sequesterRsrc --keepParent "The Forge.app" "$GITHUB_WORKSPACE/The-Forge-Mac.zip"
           ls -la "$GITHUB_WORKSPACE/The-Forge-Mac.zip"
+          # 668: the download carries no icon file of a test opening
+          if unzip -l "$GITHUB_WORKSPACE/The-Forge-Mac.zip" | grep -q "The Forge.app/Icon"; then echo "THE ZIP CARRIES AN ICON FILE"; exit 1; fi
+          echo "The zip carries no icon file of a test opening."
 
       - name: Keep the app with this run
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2, runs on Node.js 24
+        uses: actions/upload-artifact@v6
         with:
           name: the-forge-mac
           path: The-Forge-Mac.zip
@@ -199,3 +271,15 @@ jobs:
           done
           if [ "$OK" != 1 ]; then echo "::error::GitHub did not accept The-Forge-Mac.zip after four tries. Run the workflow again later. If an error above says 403 or 'Resource not accessible': Settings, Actions, General, Workflow permissions: Read and write."; exit 1; fi
           gh release edit "$TAG" --notes "$NOTES" || echo "The release notes could not be updated; the app is in place."
+          # 28 December 2026: the release's name carries the build and the day, and the first build of each day publishes it again (a draft
+          # for a moment), marked the latest, so GitHub shows the newest build and its day on the Releases page and the front page, not the
+          # day it was first made (the owner, of Ingenium's release, which read so: "the Ingenium new builds are still not on GitHub").
+          R="${GH_REPO:-$GITHUB_REPOSITORY}"
+          DAY="$(( 10#$(date -u +%d) )) $(LC_ALL=C date -u +%B) $(date -u +%Y)"
+          gh release edit "$TAG" --title "The Forge ${PASS} for Mac (${DAY})" || true
+          RID=$(gh api "repos/$R/releases/tags/$TAG" --jq .id)
+          PUB=$(gh api "repos/$R/releases/tags/$TAG" --jq .published_at)
+          if [ "${PUB:0:10}" != "$(date -u +%Y-%m-%d)" ] && gh api -X PATCH "repos/$R/releases/$RID" -F draft=true > /dev/null; then
+            for i in 1 2 3 4 5 6; do gh api -X PATCH "repos/$R/releases/$RID" -F draft=false -f make_latest=true > /dev/null && break; sleep $((i * 5)); done
+          fi
+          gh api "repos/$R/releases/tags/$TAG" --jq '"\(.name), published \(.published_at)"' || { echo "::error::the release $TAG was left as a draft: open it on the Releases page and press Publish release"; exit 1; }
