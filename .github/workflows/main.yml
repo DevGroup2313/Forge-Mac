@@ -76,6 +76,10 @@ jobs:
         run: |
           cd "$PROJ"
           set -o pipefail
+          # 678: each app the Forge carries is kept beside the page in the_forge_parts, in pieces where long (forge_parts.py);
+          # each is made whole there, every piece checked by its length and fingerprint, and the app serves the folder
+          "$VPY" forge_parts.py whole the_forge_parts
+          "$VPY" forge_parts.py check the_forge.html the_forge_parts
           "$VPY" -m PyInstaller --noconfirm --clean the_forge.spec 2>&1 | tee "$RUNNER_TEMP/build-log.txt"
           test -d "dist/The Forge.app"
           echo "The app carries: $(lipo -archs "dist/The Forge.app/Contents/MacOS/The Forge")"
@@ -120,6 +124,13 @@ jobs:
             HDR=$(curl -s -D - -o /dev/null --max-time 5 http://127.0.0.1:42001/the_forge.html | tr -d '\r' | grep -i '^cache-control:' || true)
             echo "$MODE: the page's caching header: ${HDR:-none}"
             case "$HDR" in *no-store*) ;; *) echo "$MODE: the page is not marked no-store, so a new build could show an old page"; exit 1;; esac
+            # 678: each app the Forge carries must be served beside the page, whole, at the length parts.json names
+            for ID in forge-bi-ingenium forge-bi-cd forge-bi-self forge-bi-inkwell; do
+              GOT=$(curl -s -o /dev/null -w '%{size_download}' --max-time 120 "http://127.0.0.1:42001/the_forge_parts/$ID.txt" || true)
+              WANT=$("$VPY" -c "import json,sys; print([p['size'] for p in json.load(open('the_forge_parts/parts.json'))['parts'] if p['id']==sys.argv[1]][0])" "$ID")
+              echo "$MODE: $ID served beside the page: $GOT bytes of $WANT"
+              if [ "$GOT" != "$WANT" ]; then echo "$MODE: $ID is not served whole beside the page"; exit 1; fi
+            done
             screencapture -x "$RUNNER_TEMP/shots/mac-$MODE-first.png" 2>/dev/null || echo "no screenshot"
             if [ $T -lt 40 ]; then sleep $((40-T)); fi
             screencapture -x "$RUNNER_TEMP/shots/mac-$MODE-40s.png" 2>/dev/null || echo "no screenshot"

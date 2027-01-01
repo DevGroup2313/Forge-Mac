@@ -99,10 +99,12 @@ if ! ln -s . .forge_probe 2>/dev/null; then
   mkdir -p "$CACHE" || { say "Could not create $CACHE"; exit 1; }
   WORK="$CACHE/work"
   rm -rf "$WORK"; mkdir -p "$WORK"
-  cp "the_forge_app.py" "the_forge.spec" "the_forge.icns" "the_forge.png" "the_forge.html" "$WORK/"
+  cp "the_forge_app.py" "the_forge.spec" "the_forge.icns" "the_forge.png" "the_forge.html" "forge_parts.py" "$WORK/"
   cp "BUILD_INFO.txt" "$WORK/" 2>/dev/null || true 2>>"$LOG"
+  # 678: the apps the Forge carries, kept beside the page
+  cp -R "the_forge_parts" "$WORK/" 2>>"$LOG"
   cd "$WORK" || exit 1
-  for f in "the_forge_app.py" "the_forge.spec" "the_forge.icns" "the_forge.png" "the_forge.html"; do
+  for f in "the_forge_app.py" "the_forge.spec" "the_forge.icns" "the_forge.png" "the_forge.html" "forge_parts.py" "the_forge_parts/parts.json"; do
     [ -s "$f" ] || { say "Missing piece: $f. The build cannot run. See $LOG"; read -r -p "Press Return to close. "; exit 1; }
   done
 else
@@ -142,6 +144,12 @@ fi
 say "PyInstaller: $("$PY" -m PyInstaller --version 2>&1)"
 say ""
 
+# 678: each app the Forge carries is kept beside the page in the_forge_parts, in pieces where long; each is made whole there,
+# every piece checked by its length and fingerprint (forge_parts.py), before the app is built
+if ! "$PY" forge_parts.py whole the_forge_parts >>"$LOG" 2>&1; then
+  say "The apps the Forge carries (the folder the_forge_parts) are missing or not as parts.json names them. See $LOG"
+  read -r -p "Press Return to close. "; exit 1
+fi
 rm -rf build dist
 say "Building. This takes a few minutes and the window will look idle..."
 T0=$SECONDS
