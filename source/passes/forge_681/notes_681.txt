@@ -1,0 +1,5 @@
+The Forge now carries Ingenium 9.19, lean: in it The Offline Project stands among her apps on every page, in every language,
+with its own Author Studio, and its library holds The Forge 679 and its demonstration. Ingenium 9.19's page is larger than one
+record of a Chromium device's storage can hold (the Windows, Fire and Android apps), so The Forge's library now keeps a page that
+large in pieces, and reads it back whole. The Offline Project beside the page is build 20, whose Ingenium room opens Ingenium
+9.19's committee demo. Carpe Diem 1123, Inkwell 7.58 and Clavis 224 are as 680 carried them.
