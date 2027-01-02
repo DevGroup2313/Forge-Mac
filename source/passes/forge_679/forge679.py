@@ -207,7 +207,11 @@ JS = """
   function fr(){ return document.documentElement.lang==='fr'; }
   function T(en,f){ return fr()?f:en; }
   function el(i){ return document.getElementById(i); }
+  /* the row only where The Forge carries The Offline Project: a page that carries its apps (forge-bi-meta), not a lean copy (the one
+     Ingenium's library carries, or The Forge's own copy of itself) and not The Forge's demonstration (forge-demo-639) */
+  function carried(){ return !!document.getElementById('forge-bi-meta') && !document.getElementById('forge-demo-639'); }
   function row(){ var seg=el('edAppSeg'); if(!seg) return null; var b=seg.querySelector('button[data-op]');
+    if(!carried()){ if(b && b.parentNode) b.parentNode.removeChild(b); return null; }
     if(!b){ b=document.createElement('button'); b.type='button'; b.setAttribute('data-op','1'); b.setAttribute('aria-pressed','false');
       var any=seg.querySelector('button[data-app="any"]'); seg.insertBefore(b, any||null); b.addEventListener('click', function(){ show(); }); }
     return b; }
