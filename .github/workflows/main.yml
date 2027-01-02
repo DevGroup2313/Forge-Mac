@@ -80,6 +80,8 @@ jobs:
           # each is made whole there, every piece checked by its length and fingerprint, and the app serves the folder
           "$VPY" forge_parts.py whole the_forge_parts
           "$VPY" forge_parts.py check the_forge.html the_forge_parts
+          # 679: The Offline Project, carried whole beside the page (her word: "Carry it whole"), every file checked
+          "$VPY" check_op.py the_offline_project
           "$VPY" -m PyInstaller --noconfirm --clean the_forge.spec 2>&1 | tee "$RUNNER_TEMP/build-log.txt"
           test -d "dist/The Forge.app"
           echo "The app carries: $(lipo -archs "dist/The Forge.app/Contents/MacOS/The Forge")"

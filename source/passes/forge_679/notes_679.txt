@@ -1,0 +1,6 @@
+The Forge now carries Clavis 224 beside Carpe Diem, Inkwell and Ingenium, and The Offline Project whole: its hall, its five rooms and
+its own Author Studio, with Strict and Flexible editing, in every language. Both are in the Editor's switch, each with its own seal by
+Day and by Night. Choosing Clavis opens it in the Editor like the other apps; choosing The Offline Project shows its card, whose key
+opens it in a full view of its own inside The Forge, with a key to come back. The switch's rows no longer shade the chosen app in
+light blue: every row lies flat, the row under the pointer rises and sinks when pressed, and the chosen app is marked by a tick and
+bold ink.

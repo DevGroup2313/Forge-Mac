@@ -103,6 +103,9 @@ if ! ln -s . .forge_probe 2>/dev/null; then
   cp "BUILD_INFO.txt" "$WORK/" 2>/dev/null || true 2>>"$LOG"
   # 678: the apps the Forge carries, kept beside the page
   cp -R "the_forge_parts" "$WORK/" 2>>"$LOG"
+  # 679: The Offline Project, carried whole, and its check
+  cp -R "the_offline_project" "$WORK/" 2>>"$LOG"
+  cp "check_op.py" "$WORK/" 2>>"$LOG"
   cd "$WORK" || exit 1
   for f in "the_forge_app.py" "the_forge.spec" "the_forge.icns" "the_forge.png" "the_forge.html" "forge_parts.py" "the_forge_parts/parts.json"; do
     [ -s "$f" ] || { say "Missing piece: $f. The build cannot run. See $LOG"; read -r -p "Press Return to close. "; exit 1; }
