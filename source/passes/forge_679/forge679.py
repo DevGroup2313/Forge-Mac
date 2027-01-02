@@ -24,7 +24,8 @@ What it does, each change found exactly once or the pass stops:
 usage:
   forge679.py THE_FORGE_678_FULL.html CLAVIS.html SEALS.json OP_BUILD OUT_DIR
 THE_FORGE_678_FULL.html is the 678 page made whole from its parts (forge_parts.py join, byte for byte). CLAVIS.html is Clavis's page
-as released. SEALS.json holds Clavis's seals (its own art/seal/128, by Day and by Night) and The Offline Project's shield (from its
+as released. SEALS.json holds Clavis's seals (its astrolabe, as its own app icon shows it: icons/seal-192.png and icons/seal-night-192.png at
+the commit its 224 was built from, 97d7438; not art/seal/128, which at the commit its release tag names is its old seal of 20 November) and The Offline Project's shield (from its
 own hall, by Day and by Night), as data addresses. OP_BUILD is the build of The Offline Project the repositories carry. It reads
 nothing but those files and this folder."""
 import base64
