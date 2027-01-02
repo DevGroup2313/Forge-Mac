@@ -133,6 +133,9 @@ if app.count("class CarpeApiSingle:\n") != 1 or app.count("class CarpeApi:\n") !
 app = app.replace("class CarpeApiSingle:\n", SERVER + "class CarpeApiSingle:\n", 1)
 i = app.index("class CarpeApi:\n") + len("class CarpeApi:\n")
 j = min(x for x in (app.find("\ndef ", i), app.find("\nclass ", i), app.find("\n# ----", i)) if x >= 0)
+k644 = app.find("\n# 644 (forge_guard_644.py)", i)
+if 0 <= k644 < j:
+    j = k644   # above the 644 comment, which belongs to the function after it
 app = app[:j] + ("\n\n# 679: both API classes give the page The Offline Project's own address\n"
                  "def _api_offline_project_url(self):\n    return offline_project_url()\n\n\n"
                  "CarpeApiSingle.offline_project_url = _api_offline_project_url\nCarpeApi.offline_project_url = _api_offline_project_url\n") + app[j:]

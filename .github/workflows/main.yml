@@ -127,11 +127,18 @@ jobs:
             echo "$MODE: the page's caching header: ${HDR:-none}"
             case "$HDR" in *no-store*) ;; *) echo "$MODE: the page is not marked no-store, so a new build could show an old page"; exit 1;; esac
             # 678: each app the Forge carries must be served beside the page, whole, at the length parts.json names
-            for ID in forge-bi-ingenium forge-bi-cd forge-bi-self forge-bi-inkwell; do
+            for ID in forge-bi-ingenium forge-bi-cd forge-bi-self forge-bi-inkwell forge-bi-clavis; do   # 679: Clavis's too
               GOT=$(curl -s -o /dev/null -w '%{size_download}' --max-time 120 "http://127.0.0.1:42001/the_forge_parts/$ID.txt" || true)
               WANT=$("$VPY" -c "import json,sys; print([p['size'] for p in json.load(open('the_forge_parts/parts.json'))['parts'] if p['id']==sys.argv[1]][0])" "$ID")
               echo "$MODE: $ID served beside the page: $GOT bytes of $WANT"
               if [ "$GOT" != "$WANT" ]; then echo "$MODE: $ID is not served whole beside the page"; exit 1; fi
+            done
+            # 679: The Offline Project, carried whole, must be served beside the page from the app's own address, as its card opens it
+            for F in index.html apps/ingenium.html; do
+              GOT=$(curl -s -o /dev/null -w '%{size_download}' --max-time 120 "http://127.0.0.1:42001/the_offline_project/$F" || true)
+              WANT=$("$VPY" -c "import json,sys; print([f['size'] for f in json.load(open('the_offline_project/op_files.json'))['files'] if f['path']==sys.argv[1]][0])" "$F")
+              echo "$MODE: the_offline_project/$F served beside the page: $GOT bytes of $WANT"
+              if [ "$GOT" != "$WANT" ]; then echo "$MODE: The Offline Project is not served whole beside the page"; exit 1; fi
             done
             screencapture -x "$RUNNER_TEMP/shots/mac-$MODE-first.png" 2>/dev/null || echo "no screenshot"
             if [ $T -lt 40 ]; then sleep $((40-T)); fi
